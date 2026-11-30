@@ -1,0 +1,45 @@
+name: Zappi evening window
+
+on:
+  schedule:
+    # Every 10 minutes, 19:00-02:59 UTC (covers 20:00-03:00 UK time in both GMT and BST).
+    # The script decides what to do from UK local time (Stop 21:00-23:30, Eco+ 23:30-03:00).
+    - cron: '4,14,24,34,44,54 19-23,0-2 * * *'
+    # Weekly keepalive: GitHub pauses schedules in repos with no activity for 60 days.
+    - cron: '17 12 * * 0'
+  workflow_dispatch:
+    inputs:
+      command:
+        description: 'tick, status, "set eco" or "set stop"'
+        default: status
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zappi-window
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Keepalive commit
+        if: github.event.schedule == '17 12 * * 0'
+        run: |
+          date -u +%FT%TZ > .keepalive
+          git config user.name "zappi-window bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add .keepalive && git commit -m "keepalive" && git push || true
+      - name: Run
+        if: github.event.schedule != '17 12 * * 0'
+        env:
+          MYENERGI_HUB: ${{ secrets.MYENERGI_HUB }}
+          MYENERGI_KEY: ${{ secrets.MYENERGI_KEY }}
+          MYENERGI_SERVER: s18.myenergi.net
+        run: python zappi_window.py ${{ github.event.inputs.command || 'tick' }}
