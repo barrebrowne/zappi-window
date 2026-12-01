@@ -42,4 +42,6 @@ jobs:
           MYENERGI_HUB: ${{ secrets.MYENERGI_HUB }}
           MYENERGI_KEY: ${{ secrets.MYENERGI_KEY }}
           MYENERGI_SERVER: s18.myenergi.net
+          OCTOPUS_API_KEY: ${{ secrets.OCTOPUS_API_KEY }}
+          OCTOPUS_ACCOUNT: ${{ secrets.OCTOPUS_ACCOUNT }}
         run: python zappi_window.py ${{ github.event.inputs.command || 'tick' }}
