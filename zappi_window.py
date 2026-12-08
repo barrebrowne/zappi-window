@@ -10,12 +10,13 @@ Usage:
   zappi_window.py set eco|stop   # one-off manual switch (used for the supervised test)
 
 tick logic (stateless, safe to run late or repeatedly):
-  * 21:00 to 23:30  -> make sure zappi is Stop, UNLESS Octopus has booked a smart-charge slot
+  * 21:00 to 23:30  -> make sure zappi is Stop (but Stop is only STARTED before 22:30; after that an
+                       Eco+ zappi is left alone), UNLESS Octopus has booked a smart-charge slot
                        anywhere in that window (then keep Eco+ so the slot can charge the car).
                        If Octopus can't be read, keep Eco+ (charging the car matters more).
   * 23:30 to 03:00  -> make sure zappi is Eco+ (restore)
   * any other time                                 -> do nothing (your manual changes are left alone)
-  * every switch is read back; if the zappi is still wrong after 3 tries, exit 1 so the
+  * every switch is read back; if the zappi is still wrong after ~4 minutes of retries, exit 1 so the
     runner sends an alert.
 
 Env vars (secrets): MYENERGI_HUB, MYENERGI_KEY, MYENERGI_SERVER (default s18.myenergi.net),
@@ -28,6 +29,7 @@ from zoneinfo import ZoneInfo
 LDN = ZoneInfo('Europe/London')
 STOP, ECO_PLUS = 4, 3
 STOP_FROM, STOP_UNTIL = dt.time(21, 0), dt.time(23, 30)
+LAST_STOP_START = dt.time(22, 30)   # never START Stop after this (a late GitHub run could strand it)
 RESTORE_UNTIL = 3     # keep enforcing Eco+ until 03:00
 
 HUB, KEY = os.environ['MYENERGI_HUB'], os.environ['MYENERGI_KEY']
@@ -43,13 +45,24 @@ def zappi():
     return json.load(_me.open(f'https://{SRV}/cgi-jstatus-Z{HUB}', timeout=30))['zappi'][0]
 
 
-def set_mode(want):
-    for _ in range(3):
-        if zappi().get('zmo') == want:
+def _try(f):
+    try:
+        return f()
+    except Exception as e:  # network / myenergi hiccup: report and retry
+        print(f'  myenergi error: {e}')
+        return None
+
+
+def set_mode(want, tries=8):
+    """Switch and read back. Retries for ~4 minutes, tolerating myenergi errors."""
+    for i in range(tries):
+        z = _try(zappi)
+        if z and z.get('zmo') == want:
             return True
-        _me.open(f'https://{SRV}/cgi-zappi-mode-Z{HUB}-{want}-0-0-0000', timeout=30).read()
-        time.sleep(15)
-    return zappi().get('zmo') == want
+        _try(lambda: _me.open(f'https://{SRV}/cgi-zappi-mode-Z{HUB}-{want}-0-0-0000', timeout=30).read())
+        time.sleep(20 + 10 * min(i, 3))
+    z = _try(zappi)
+    return bool(z) and z.get('zmo') == want
 
 
 def _gql(query, variables=None, token=None):
@@ -103,6 +116,18 @@ def main():
         if want is None:
             print(f'{now:%H:%M} outside the window; leaving the zappi alone')
             return
+        if want == STOP and now.time() >= LAST_STOP_START:
+            # Too late to start Stop. Leave the zappi as it is, unless Octopus has a slot booked,
+            # in which case make sure it is on Eco+.
+            try:
+                hits = slot_in_window(now, octopus_slots())
+            except Exception as e:
+                print(f'{now:%H:%M} could not read Octopus slots ({e}); keeping Eco+')
+                hits = True
+            if not hits:
+                print(f'{now:%H:%M} after 22:30 and no Octopus slot; leaving the zappi as it is')
+                return
+            want = ECO_PLUS
         if want == STOP:
             try:
                 hits = slot_in_window(now, octopus_slots())
